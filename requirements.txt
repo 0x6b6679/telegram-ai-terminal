@@ -1,0 +1,8 @@
+# Telegram Bot Requirements
+pytelegrambotapi==4.14.0
+requests==2.31.0
+
+# FastAPI Wrapper Requirements (optional)
+fastapi==0.104.1
+uvicorn==0.24.0
+pydantic==2.5.0
