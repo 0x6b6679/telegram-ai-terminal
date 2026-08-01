@@ -1,6 +1,6 @@
 """
-API Wrapper untuk ChatlyAI - Compatible dengan OpenAI Format
-Tetap pakai reverse engineering ChatlyAI dengan token rotation
+API Wrapper for ChatlyAI - OpenAI Format Compatible
+Uses reverse engineered ChatlyAI with token rotation
 """
 
 from fastapi import FastAPI, Request, HTTPException, Header
@@ -32,12 +32,12 @@ app.add_middleware(
 TOKEN_FILE = "chatly_tokens.json"
 MAX_TOKENS = 5
 DEFAULT_MODEL = "gpt-4o-mini"
-ACTUAL_MODEL = "gpt-5-nano"  # Model asli di ChatlyAI (bisa diganti: gpt-3.5-turbo, gpt-4, gpt-4o, gpt-4o-mini, gpt-5-nano)
+ACTUAL_MODEL = "gpt-5-nano"  # Actual model in ChatlyAI (can be changed: gpt-3.5-turbo, gpt-4, gpt-4o, gpt-4o-mini, gpt-5-nano)
 
 # API KEY VALIDATION
-VALID_API_KEY = "sk-chatly-free-unlimited-key-12345"  # API key khusus untuk Crush
+VALID_API_KEY = "sk-chatly-free-unlimited-key-12345"  # Custom API key for authentication
 
-# Model mapping - semua request akan diarahkan ke ACTUAL_MODEL
+# Model mapping - all requests will be routed to ACTUAL_MODEL
 MODEL_MAPPING = {
     "mixtral-wrapper": "gpt-5-nano",
     "gpt-3.5-turbo": "gpt-3.5-turbo",
@@ -60,7 +60,7 @@ class ChatlyTokenManager:
         self.current_token = None
 
     def load_tokens(self):
-        """Load token list dari file"""
+        """Load token list from file"""
         if os.path.exists(TOKEN_FILE):
             try:
                 with open(TOKEN_FILE, 'r') as f:
@@ -70,17 +70,17 @@ class ChatlyTokenManager:
         return []
 
     def save_tokens(self, tokens):
-        """Simpan token list ke file"""
+        """Save token list to file"""
         with open(TOKEN_FILE, 'w') as f:
             json.dump(tokens, f, indent=2)
 
     def generate_random_email(self):
-        """Generate email random untuk signup"""
+        """Generate random email for signup"""
         random_str = ''.join(random.choices(string.ascii_lowercase + string.digits, k=10))
         return f"{random_str}@temp.com"
 
     def signup_new_account(self):
-        """Signup akun baru dan return token"""
+        """Signup new account and return token"""
         headers = {
             "User-Agent": "okhttp/4.12.0",
             "Accept-Encoding": "gzip",
@@ -101,18 +101,18 @@ class ChatlyTokenManager:
         return None
 
     def get_valid_token(self):
-        """Ambil token yang valid, atau buat baru jika perlu"""
+        """Get valid token, or create new if needed"""
         tokens = self.load_tokens()
         
-        # Jika ada token lama, coba pakai yang paling lama digunakan
+        # If there are old tokens, use the least recently used one
         if tokens:
-            # Sort berdasarkan last_used (yang paling lama di depan)
+            # Sort by last_used (oldest first)
             tokens.sort(key=lambda x: x.get('last_used', ''))
             token_data = tokens[0]
             self.current_token = token_data['token']
             return token_data
         
-        # Tidak ada token, buat baru
+        # No tokens available, create new one
         new_token_data = self.signup_new_account()
         if new_token_data:
             self.current_token = new_token_data['token']
@@ -123,20 +123,20 @@ class ChatlyTokenManager:
         return None
 
     def rotate_token(self, failed_token):
-        """Rotate token: hapus yang gagal, signup baru jika perlu"""
+        """Rotate token: remove failed one, signup new if needed"""
         tokens = self.load_tokens()
         
-        # Hapus token yang failed
+        # Remove failed token
         tokens = [t for t in tokens if t['token'] != failed_token]
         
-        # Cari token lain yang masih ada
+        # Find another available token
         if tokens:
             tokens[0]['last_used'] = datetime.now().isoformat()
             self.save_tokens(tokens)
             self.current_token = tokens[0]['token']
             return tokens[0]
         
-        # Tidak ada token lain, signup baru
+        # No other tokens, signup new
         new_token_data = self.signup_new_account()
         if new_token_data:
             self.current_token = new_token_data['token']
@@ -147,20 +147,20 @@ class ChatlyTokenManager:
         return None
 
     def update_token_usage(self, token):
-        """Update waktu penggunaan terakhir token"""
+        """Update last usage time of token"""
         tokens = self.load_tokens()
         for t in tokens:
             if t['token'] == token:
                 t['last_used'] = datetime.now().isoformat()
                 break
         
-        # Jaga maksimal token di pool
+        # Keep maximum tokens in pool
         if len(tokens) > MAX_TOKENS:
             tokens = tokens[-MAX_TOKENS:]
         
         self.save_tokens(tokens)
 
-# Instance global
+# Global instance
 token_manager = ChatlyTokenManager()
 
 # ========================
@@ -199,339 +199,151 @@ class ChatCompletionRequest(BaseModel):
 def validate_api_key(authorization: str = Header(None)):
     """Validate API key from Authorization header"""
     if not authorization:
-        # No auth header = allow (for backward compatibility)
-        return None
+        raise HTTPException(status_code=401, detail="Missing Authorization header")
     
-    # Extract token from "Bearer TOKEN" format
-    if authorization.startswith("Bearer "):
-        token = authorization[7:]
-    else:
-        token = authorization
+    # Extract token from "Bearer <token>" format
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Invalid Authorization format. Use 'Bearer <token>'")
     
-    # Accept any key that starts with "sk-chatly" or exact match
-    if token == VALID_API_KEY or token.startswith("sk-chatly"):
-        return token
+    api_key = authorization.replace("Bearer ", "").strip()
     
-    # For other keys, just warn but allow
-    print(f"Warning: Unknown API key format: {token[:20]}...")
-    return token
+    # Validate against allowed API key
+    if api_key != VALID_API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid API key")
+    
+    return api_key
 
 # ========================
-# HELPER FUNCTIONS
+# CHATLY API FUNCTIONS
 # ========================
 
-def convert_messages_to_text(messages: List[Message]) -> tuple:
-    """Convert OpenAI messages format ke text untuk ChatlyAI"""
-    # Ambil system message jika ada
+def call_chatly_api(messages: List[Message], model: str = ACTUAL_MODEL, stream: bool = False):
+    """Call ChatlyAI API with token rotation"""
+    
+    # Get valid token
+    token_data = token_manager.get_valid_token()
+    if not token_data:
+        raise HTTPException(status_code=500, detail="Failed to obtain ChatlyAI token")
+    
+    # Map model if needed
+    chatly_model = MODEL_MAPPING.get(model, ACTUAL_MODEL)
+    
+    # Prepare headers
+    headers = {
+        "User-Agent": "okhttp/4.12.0",
+        "Accept-Encoding": "gzip",
+        "Authorization": f"Bearer {token_manager.current_token}",
+        "Content-Type": "application/json; charset=UTF-8"
+    }
+    
+    # Build system content and user text
     system_content = ""
-    user_messages = []
+    user_text = ""
     
     for msg in messages:
-        # Validate role
-        if msg.role not in ["system", "user", "assistant"]:
-            raise HTTPException(status_code=400, detail=f"Invalid role: {msg.role}. Must be 'system', 'user', or 'assistant'")
-        
-        # Validate content not empty
-        if not msg.content or msg.content.strip() == "" or msg.content == "string":
-            raise HTTPException(status_code=400, detail="Message content cannot be empty")
-        
         if msg.role == "system":
-            system_content = msg.content
+            system_content += msg.content + "\n"
         elif msg.role == "user":
-            user_messages.append(f"User: {msg.content}")
+            user_text += msg.content + "\n"
         elif msg.role == "assistant":
-            user_messages.append(f"Assistant: {msg.content}")
+            user_text += f"Assistant: {msg.content}\n"
     
-    # Harus ada minimal 1 user message
-    if not user_messages:
-        raise HTTPException(status_code=400, detail="At least one user message is required")
-    
-    # Gabungkan semua
-    context = "\n".join(user_messages[:-1]) if len(user_messages) > 1 else ""
-    current_query = user_messages[-1].replace("User: ", "") if user_messages else ""
-    
-    return system_content, context, current_query
-
-def create_chunk_response(chunk_id: str, content: str = "", finish_reason: str = None, role: str = None):
-    """Buat response chunk format OpenAI"""
-    delta = {}
-    if role:
-        delta["role"] = role
-    if content:
-        delta["content"] = content
-    if finish_reason:
-        delta["finish_reason"] = finish_reason
-    
-    chunk = {
-        "id": chunk_id,
-        "object": "chat.completion.chunk",
-        "created": int(time.time()),
-        "model": DEFAULT_MODEL,
-        "choices": [{
-            "index": 0,
-            "delta": delta,
-            "finish_reason": finish_reason
-        }]
+    payload = {
+        "model": chatly_model,
+        "systemContent": system_content.strip(),
+        "text": user_text.strip()
     }
-    return chunk
+    
+    max_retries = 1
+    retry_count = 0
+    
+    while retry_count <= max_retries:
+        try:
+            req = requests.post(token_manager.chat_url, headers=headers, json=payload, stream=True, timeout=30)
+            
+            # Check for errors
+            if req.status_code in [401, 403, 429]:
+                old_token = token_manager.current_token
+                token_data = token_manager.rotate_token(old_token)
+                if not token_data:
+                    raise HTTPException(status_code=500, detail="Failed to rotate token")
+                
+                headers["Authorization"] = f"Bearer {token_manager.current_token}"
+                retry_count += 1
+                continue
+            
+            if req.status_code != 200:
+                raise HTTPException(status_code=req.status_code, detail=f"ChatlyAI API error: {req.status_code}")
+            
+            # Update token usage
+            token_manager.update_token_usage(token_manager.current_token)
+            
+            return req
+            
+        except requests.exceptions.RequestException as e:
+            raise HTTPException(status_code=500, detail=f"Request failed: {str(e)}")
+    
+    raise HTTPException(status_code=500, detail="Max retries exceeded")
 
-def create_completion_response(completion_id: str, content: str):
-    """Buat response non-streaming format OpenAI"""
-    return {
-        "id": completion_id,
-        "object": "chat.completion",
-        "created": int(time.time()),
-        "model": DEFAULT_MODEL,
-        "choices": [{
-            "index": 0,
-            "message": {
-                "role": "assistant",
-                "content": content
-            },
-            "finish_reason": "stop"
-        }],
-        "usage": {
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "total_tokens": 0
+# ========================
+# STREAMING HELPER
+# ========================
+
+async def stream_chatly_response(chatly_request):
+    """Stream ChatlyAI response in OpenAI SSE format"""
+    
+    completion_id = f"chatcmpl-{uuid.uuid4().hex[:8]}"
+    created_at = int(time.time())
+    
+    try:
+        for line in chatly_request.iter_lines(decode_unicode=True):
+            if not line:
+                continue
+            
+            if line.startswith("data:"):
+                clean_line = line.replace("data:", "", 1).strip()
+                if not clean_line or clean_line == "[DONE]":
+                    # Send final [DONE]
+                    yield "data: [DONE]\n\n"
+                    break
+                
+                try:
+                    data = json.loads(clean_line)
+                    content = data.get("content", "")
+                    finish_reason = data.get("finishReason", None)
+                    
+                    # Format as OpenAI streaming response
+                    chunk = {
+                        "id": completion_id,
+                        "object": "chat.completion.chunk",
+                        "created": created_at,
+                        "model": DEFAULT_MODEL,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"content": content} if content else {},
+                                "finish_reason": "stop" if finish_reason == "stop" else None
+                            }
+                        ]
+                    }
+                    
+                    yield f"data: {json.dumps(chunk)}\n\n"
+                    
+                    if finish_reason == "stop":
+                        yield "data: [DONE]\n\n"
+                        break
+                        
+                except json.JSONDecodeError:
+                    continue
+                    
+    except Exception as e:
+        error_chunk = {
+            "error": {
+                "message": str(e),
+                "type": "server_error"
+            }
         }
-    }
-
-# ========================
-# CHATLY AI CALL
-# ========================
-
-def call_chatly_streaming(system_prompt: str, context: str, query: str, model: str = None):
-    """Call ChatlyAI dengan streaming"""
-    # Ambil token valid
-    token_data = token_manager.get_valid_token()
-    if not token_data:
-        raise HTTPException(status_code=500, detail="Failed to get ChatlyAI token")
-    
-    headers = {
-        "User-Agent": "okhttp/4.12.0",
-        "Accept-Encoding": "gzip",
-        "Authorization": f"Bearer {token_manager.current_token}",
-        "Content-Type": "application/json; charset=UTF-8"
-    }
-    
-    # Build text input
-    if context:
-        full_text = f"{context}\nUser: {query}"
-    else:
-        full_text = query
-    
-    # Use provided model or default
-    actual_model = model if model else ACTUAL_MODEL
-    
-    payload = {
-        "model": actual_model,
-        "systemContent": system_prompt if system_prompt else "You are a helpful AI assistant.",
-        "text": full_text
-    }
-    
-    retry_count = 0
-    max_retries = 1
-    chunk_id = f"chatcmpl-{uuid.uuid4().hex[:8]}"
-    
-    while retry_count <= max_retries:
-        try:
-            req = requests.post(token_manager.chat_url, headers=headers, json=payload, stream=True)
-            
-            # Cek status code untuk error
-            if req.status_code in [401, 403, 429]:
-                # Token invalid, rotate
-                old_token = token_manager.current_token
-                token_data = token_manager.rotate_token(old_token)
-                if not token_data:
-                    raise HTTPException(status_code=500, detail="Failed to rotate token")
-                
-                headers["Authorization"] = f"Bearer {token_manager.current_token}"
-                retry_count += 1
-                continue
-            
-            if req.status_code == 400:
-                # Bad request
-                try:
-                    error_data = req.json()
-                    error_msg = error_data.get("error", {}).get("message", "Invalid request")
-                except:
-                    error_msg = "Invalid request format. Check your messages content and role."
-                raise HTTPException(status_code=400, detail=error_msg)
-            
-            if req.status_code != 200:
-                raise HTTPException(status_code=req.status_code, detail=f"ChatlyAI error: {req.status_code}")
-            
-            # Yield role first
-            yield f"data: {json.dumps(create_chunk_response(chunk_id, role='assistant'))}\n\n"
-            
-            # Stream response
-            response_has_error = False
-            full_content = ""
-            
-            for line in req.iter_lines(decode_unicode=True):
-                if not line:
-                    continue
-                
-                # Cek jika ada kata limit atau quota
-                if any(word in line.lower() for word in ['limit', 'quota exceeded', 'rate limit']):
-                    response_has_error = True
-                    break
-                
-                if line.startswith("data:"):
-                    try:
-                        clean_line = line.replace("data:", "", 1).strip()
-                        if not clean_line or clean_line == "[DONE]":
-                            continue
-                        
-                        data = json.loads(clean_line)
-                        content = data.get("content", "")
-                        finish = data.get("finishReason")
-                        
-                        if content:
-                            full_content += content
-                            # Yield content chunk
-                            yield f"data: {json.dumps(create_chunk_response(chunk_id, content=content))}\n\n"
-                        
-                        if finish == "stop":
-                            break
-                    except:
-                        pass
-            
-            # Jika ada error di response, rotate token
-            if response_has_error and retry_count == 0:
-                old_token = token_manager.current_token
-                token_data = token_manager.rotate_token(old_token)
-                if not token_data:
-                    raise HTTPException(status_code=500, detail="Failed to rotate token")
-                
-                headers["Authorization"] = f"Bearer {token_manager.current_token}"
-                retry_count += 1
-                continue
-            
-            # Update token usage jika berhasil
-            if full_content:
-                token_manager.update_token_usage(token_manager.current_token)
-            
-            # Yield finish
-            yield f"data: {json.dumps(create_chunk_response(chunk_id, finish_reason='stop'))}\n\n"
-            yield "data: [DONE]\n\n"
-            break
-            
-        except Exception as error:
-            raise HTTPException(status_code=500, detail=f"Error: {str(error)}")
-
-def call_chatly_non_streaming(system_prompt: str, context: str, query: str, model: str = None):
-    """Call ChatlyAI tanpa streaming"""
-    # Ambil token valid
-    token_data = token_manager.get_valid_token()
-    if not token_data:
-        raise HTTPException(status_code=500, detail="Failed to get ChatlyAI token")
-    
-    headers = {
-        "User-Agent": "okhttp/4.12.0",
-        "Accept-Encoding": "gzip",
-        "Authorization": f"Bearer {token_manager.current_token}",
-        "Content-Type": "application/json; charset=UTF-8"
-    }
-    
-    # Build text input
-    if context:
-        full_text = f"{context}\nUser: {query}"
-    else:
-        full_text = query
-    
-    # Use provided model or default
-    actual_model = model if model else ACTUAL_MODEL
-    
-    payload = {
-        "model": actual_model,
-        "systemContent": system_prompt if system_prompt else "You are a helpful AI assistant.",
-        "text": full_text
-    }
-    
-    retry_count = 0
-    max_retries = 1
-    
-    while retry_count <= max_retries:
-        try:
-            req = requests.post(token_manager.chat_url, headers=headers, json=payload, stream=True)
-            
-            # Cek status code untuk error
-            if req.status_code in [401, 403, 429]:
-                # Token invalid, rotate
-                old_token = token_manager.current_token
-                token_data = token_manager.rotate_token(old_token)
-                if not token_data:
-                    raise HTTPException(status_code=500, detail="Failed to rotate token")
-                
-                headers["Authorization"] = f"Bearer {token_manager.current_token}"
-                retry_count += 1
-                continue
-            
-            if req.status_code == 400:
-                # Bad request
-                try:
-                    error_data = req.json()
-                    error_msg = error_data.get("error", {}).get("message", "Invalid request")
-                except:
-                    error_msg = "Invalid request format. Check your messages content and role."
-                raise HTTPException(status_code=400, detail=error_msg)
-            
-            if req.status_code != 200:
-                raise HTTPException(status_code=req.status_code, detail=f"ChatlyAI error: {req.status_code}")
-            
-            # Collect response
-            response_has_error = False
-            full_content = ""
-            
-            for line in req.iter_lines(decode_unicode=True):
-                if not line:
-                    continue
-                
-                # Cek jika ada kata limit atau quota
-                if any(word in line.lower() for word in ['limit', 'quota exceeded', 'rate limit']):
-                    response_has_error = True
-                    break
-                
-                if line.startswith("data:"):
-                    try:
-                        clean_line = line.replace("data:", "", 1).strip()
-                        if not clean_line or clean_line == "[DONE]":
-                            continue
-                        
-                        data = json.loads(clean_line)
-                        content = data.get("content", "")
-                        finish = data.get("finishReason")
-                        
-                        if content:
-                            full_content += content
-                        
-                        if finish == "stop":
-                            break
-                    except:
-                        pass
-            
-            # Jika ada error di response, rotate token
-            if response_has_error and retry_count == 0:
-                old_token = token_manager.current_token
-                token_data = token_manager.rotate_token(old_token)
-                if not token_data:
-                    raise HTTPException(status_code=500, detail="Failed to rotate token")
-                
-                headers["Authorization"] = f"Bearer {token_manager.current_token}"
-                retry_count += 1
-                continue
-            
-            # Update token usage jika berhasil
-            if full_content:
-                token_manager.update_token_usage(token_manager.current_token)
-            
-            completion_id = f"chatcmpl-{uuid.uuid4().hex[:8]}"
-            return create_completion_response(completion_id, full_content)
-            
-        except Exception as error:
-            raise HTTPException(status_code=500, detail=f"Error: {str(error)}")
+        yield f"data: {json.dumps(error_chunk)}\n\n"
 
 # ========================
 # API ENDPOINTS
@@ -539,10 +351,11 @@ def call_chatly_non_streaming(system_prompt: str, context: str, query: str, mode
 
 @app.get("/")
 async def root():
-    """Health check"""
+    """Health check endpoint"""
     return {
-        "status": "ok",
+        "status": "online",
         "service": "ChatlyAI Wrapper API",
+        "version": "1.0.0",
         "endpoints": {
             "chat": "/v1/chat/completions",
             "models": "/v1/models"
@@ -550,29 +363,20 @@ async def root():
     }
 
 @app.get("/v1/models")
-async def list_models():
-    """List available models - OpenAI compatible"""
-    models = [
-        "gpt-3.5-turbo",
-        "gpt-4",
-        "gpt-4o",
-        "gpt-4o-mini",
-        "gpt-5-nano",
-        "code-davinci-002",  # Codex
-        "code-cushman-001",  # Codex
-        DEFAULT_MODEL
-    ]
+async def list_models(api_key: str = Header(None, alias="Authorization")):
+    """List available models (OpenAI compatible)"""
+    validate_api_key(api_key)
     
     return {
         "object": "list",
         "data": [
-            {
-                "id": model,
-                "object": "model",
-                "created": int(time.time()),
-                "owned_by": "chatly-wrapper"
-            }
-            for model in models
+            {"id": "gpt-3.5-turbo", "object": "model", "owned_by": "chatly"},
+            {"id": "gpt-4", "object": "model", "owned_by": "chatly"},
+            {"id": "gpt-4o", "object": "model", "owned_by": "chatly"},
+            {"id": "gpt-4o-mini", "object": "model", "owned_by": "chatly"},
+            {"id": "gpt-5-nano", "object": "model", "owned_by": "chatly"},
+            {"id": "code-davinci-002", "object": "model", "owned_by": "chatly"},
+            {"id": "code-cushman-001", "object": "model", "owned_by": "chatly"}
         ]
     }
 
@@ -581,51 +385,77 @@ async def chat_completions(
     request: ChatCompletionRequest,
     api_key: str = Header(None, alias="Authorization")
 ):
-    """
-    Chat completions endpoint - OpenAI compatible
-    Support streaming dan non-streaming
-    """
-    
-    # Validate API key
+    """OpenAI-compatible chat completions endpoint"""
     validate_api_key(api_key)
     
-    # Map model name
-    requested_model = request.model
-    actual_model = MODEL_MAPPING.get(requested_model, ACTUAL_MODEL)
-    
-    # Convert messages
-    system_prompt, context, query = convert_messages_to_text(request.messages)
-    
-    # Streaming response
-    if request.stream:
-        return StreamingResponse(
-            call_chatly_streaming(system_prompt, context, query, model=actual_model),
-            media_type="text/event-stream"
+    try:
+        chatly_request = call_chatly_api(
+            messages=request.messages,
+            model=request.model,
+            stream=request.stream
         )
-    
-    # Non-streaming response
-    else:
-        result = call_chatly_non_streaming(system_prompt, context, query, model=actual_model)
-        return JSONResponse(content=result)
+        
+        if request.stream:
+            # Return streaming response
+            return StreamingResponse(
+                stream_chatly_response(chatly_request),
+                media_type="text/event-stream"
+            )
+        else:
+            # Collect full response
+            full_text = ""
+            for line in chatly_request.iter_lines(decode_unicode=True):
+                if not line or not line.startswith("data:"):
+                    continue
+                
+                clean_line = line.replace("data:", "", 1).strip()
+                if not clean_line or clean_line == "[DONE]":
+                    break
+                
+                try:
+                    data = json.loads(clean_line)
+                    content = data.get("content", "")
+                    if content:
+                        full_text += content
+                except:
+                    pass
+            
+            # Return non-streaming response
+            return {
+                "id": f"chatcmpl-{uuid.uuid4().hex[:8]}",
+                "object": "chat.completion",
+                "created": int(time.time()),
+                "model": request.model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": full_text.strip()
+                        },
+                        "finish_reason": "stop"
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0
+                }
+            }
+            
+    except HTTPException as e:
+        raise e
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 # ========================
-# MAIN
+# RUN SERVER
 # ========================
 
 if __name__ == "__main__":
     import uvicorn
-    
-    print("=" * 50)
-    print("🚀 ChatlyAI Wrapper API")
-    print("=" * 50)
-    print(f"📁 Token file: {TOKEN_FILE}")
-    print(f"🔄 Max tokens pool: {MAX_TOKENS}")
-    print(f"🎯 Default model: {DEFAULT_MODEL}")
-    print(f"🔗 Actual model: {ACTUAL_MODEL}")
-    print("=" * 50)
-    print("\n⚡ Starting server...")
-    print("📡 API akan berjalan di: http://0.0.0.0:8000")
-    print("📋 Docs: http://0.0.0.0:8000/docs")
-    print("\n✅ Siap menerima request!\n")
-    
+    print("🚀 Starting ChatlyAI Wrapper API...")
+    print(f"📡 Server: http://0.0.0.0:8000")
+    print(f"📋 Docs: http://0.0.0.0:8000/docs")
+    print(f"🔑 API Key: {VALID_API_KEY}")
     uvicorn.run(app, host="0.0.0.0", port=8000)
