@@ -369,7 +369,7 @@ def send_welcome(message):
     mode_emoji = "⚡" if current_mode == "auto" else "🔒"
     
     markup = telebot.types.InlineKeyboardMarkup()
-    btn = telebot.types.InlineKeyboardButton("📱 Bot AI", url="https://t.me/avetaar")
+    btn = telebot.types.InlineKeyboardButton("📱 Bot AI", url="https://t.me/imkaclub")
     markup.add(btn)
     
     welcome_text = (

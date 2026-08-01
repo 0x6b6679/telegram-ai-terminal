@@ -7,6 +7,10 @@
 
 > 🚀 Control your device remotely via Telegram with AI-powered natural language command detection
 
+<div align="center">
+  <img src="assets/image1.jpg" alt="Telegram AI Terminal Bot Demo" width="600">
+</div>
+
 ## ✨ Features
 
 - 🧠 **AI Command Detection** - Natural language → Shell commands via ChatlyAI
@@ -84,6 +88,10 @@ chmod +x start_api.sh
 ```
 
 ## 🎮 Usage
+
+<div align="center">
+  <img src="assets/image1.jpg" alt="Bot Usage Example" width="500">
+</div>
 
 ### Basic Commands
 
